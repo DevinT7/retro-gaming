@@ -119,7 +119,9 @@ final class InputManager {
         GCController.startWirelessControllerDiscovery {}
 
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
-            self?.handle(event) ?? event
+            // Returning nil swallows the key so macOS doesn't play its "unhandled key" beep.
+            guard let self else { return event }
+            return self.handle(event)
         }
         // Controller polling for library/menu navigation (games poll directly).
         navTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
@@ -127,6 +129,41 @@ final class InputManager {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.lock.with { self?.keysDown.removeAll() }
+        }
+    }
+
+    // MARK: Pointer (mouse) input for built-in games
+
+    private var pointer = PointerState()
+
+    /// Updates the pointer position, in game framebuffer pixels.
+    func pointerMoved(x: Double, y: Double, inside: Bool) {
+        lock.with {
+            if x != pointer.x || y != pointer.y { pointer.moved = true }
+            pointer.x = x; pointer.y = y; pointer.inside = inside
+        }
+    }
+
+    func pointerButton(left: Bool, down: Bool) {
+        if down { lastInputWasController = false }
+        lock.with {
+            if left {
+                if down { pointer.leftPressed = true }
+                pointer.leftHeld = down
+            } else if down {
+                pointer.rightPressed = true
+            }
+        }
+    }
+
+    func pointerScroll(_ steps: Int) { lock.with { pointer.scroll += steps } }
+
+    /// Returns the pointer state for this frame and clears its one-shot flags.
+    func takePointer() -> PointerState {
+        lock.with {
+            let p = pointer
+            pointer.moved = false; pointer.leftPressed = false; pointer.rightPressed = false; pointer.scroll = 0
+            return p
         }
     }
 
@@ -144,6 +181,7 @@ final class InputManager {
             return event
         }
         let isDown = event.type == .keyDown
+        if isDown { lastInputWasController = false }
         if isDown, let capture = captureHandler {
             capture(code)
             return nil
@@ -225,6 +263,45 @@ final class InputManager {
 
     // MARK: Polling
 
+    /// Raw keys currently held (built-in games with their own keyboard scheme read this).
+    func keyboardKeys() -> Set<UInt16> { lock.with { keysDown } }
+
+    /// The first controller's buttons, using the same positional mapping as `pads()`.
+    func controllerPad() -> Pad {
+        guard let c = controllers.first else { return [] }
+        return Self.read(c)
+    }
+
+    /// True when a controller is connected and it was the last thing the player used.
+    var usingController: Bool { lastInputWasController && !controllers.isEmpty }
+
+    enum PhysicalButton { case bottom, right, left, top, menu, leftShoulder, rightShoulder }
+
+    /// What the connected controller prints on a button: "A", "B", "L1", or a PlayStation shape
+    /// ("cross", "circle", "square", "triangle"). Falls back to Xbox-style names.
+    func controllerGlyph(_ b: PhysicalButton) -> String {
+        let fallback: String
+        switch b {
+        case .bottom: fallback = "A"; case .right: fallback = "B"; case .left: fallback = "X"; case .top: fallback = "Y"
+        case .menu: fallback = "Menu"; case .leftShoulder: fallback = "LB"; case .rightShoulder: fallback = "RB"
+        }
+        guard let g = controllers.first?.extendedGamepad else { return fallback }
+        let input: GCControllerButtonInput?
+        switch b {
+        case .bottom: input = g.buttonA; case .right: input = g.buttonB; case .left: input = g.buttonX; case .top: input = g.buttonY
+        case .menu: input = g.buttonMenu; case .leftShoulder: input = g.leftShoulder; case .rightShoulder: input = g.rightShoulder
+        }
+        guard let sym = input?.sfSymbolsName, let first = sym.split(separator: ".").first else { return fallback }
+        switch first {
+        case "xmark": return "cross"
+        case "circle", "square", "triangle": return String(first)
+        case "line": return "Menu"
+        default:
+            let s = first.uppercased()
+            return s.count <= 3 ? s : fallback
+        }
+    }
+
     var controllers: [GCController] {
         GCController.controllers().filter { $0.extendedGamepad != nil || $0.microGamepad != nil }
     }
@@ -302,6 +379,7 @@ final class InputManager {
         let home = homePressed()
         let combo = pad.contains(.start) && pad.contains(.select)
         if mode == .game {
+            if !pad.subtracting(lastNavPad).isEmpty { lastInputWasController = true }
             if (home && !homeWasDown) || (combo && !comboWasDown) { onMenuRequest?() }
             homeWasDown = home; comboWasDown = combo
             lastNavPad = pad

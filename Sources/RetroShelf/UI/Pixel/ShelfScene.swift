@@ -246,7 +246,7 @@ extension ConsoleMenu {
                 ty += 9 * fb.textWrapped(native.blurb, tx, ty, pal.boxText, maxWidth: maxW, maxLines: blurbLines)
             } else {
                 let core = model.cores.preferredCore(for: system, override: entry.coreID)
-                ty += 9 * fb.textWrapped(entry.fileMissing ? "FILE MISSING - IT MAY HAVE MOVED." : "EMULATOR: \(core?.name ?? "NOT INSTALLED YET")",
+                ty += 9 * fb.textWrapped(entry.fileMissing ? "FILE MISSING - IT MAY HAVE MOVED." : "EMULATOR: \(system.external.map { $0.name.uppercased() } ?? core?.name ?? "NOT INSTALLED YET")",
                                          tx, ty, entry.fileMissing ? pal.accent : pal.boxText, maxWidth: maxW, maxLines: min(2, blurbLines))
             }
         }

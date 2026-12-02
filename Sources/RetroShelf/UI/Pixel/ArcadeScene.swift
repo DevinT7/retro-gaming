@@ -7,6 +7,8 @@ extension ConsoleMenu {
         case .original: "RS"; case .nes: "NES"; case .snes: "SNES"; case .genesis: "GEN"; case .sms: "SMS"
         case .gamegear: "GG"; case .pce: "PCE"; case .gb: "GB"; case .gbc: "GBC"; case .gba: "GBA"; case .n64: "N64"
         case .psx: "PS1"; case .arcade: "ARC"; case .atari2600: "2600"; case .atari7800: "7800"
+        case .saturn: "SAT"; case .ps2: "PS2"; case .dreamcast: "DC"; case .gamecube: "GCN"; case .wii: "WII"
+        case .nds: "DS"; case .psp: "PSP"; case .xbox: "XBOX"
         }
     }
 

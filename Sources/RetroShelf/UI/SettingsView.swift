@@ -185,6 +185,20 @@ struct EmulatorSettings: View {
             }
             ForEach(Systems.emulated) { system in
                 Section(system.name) {
+                    if let app = system.external {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.name)
+                                Text("Standalone emulator app").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if app.isInstalled {
+                                Text("Installed").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Button("Get \(app.name)") { if let u = URL(string: app.website) { NSWorkspace.shared.open(u) } }
+                            }
+                        }
+                    }
                     ForEach(system.cores) { core in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {

@@ -358,6 +358,10 @@ final class AppModel {
             alert("FILE NOT FOUND", "\(entry.title) can't be found. It may have been moved or deleted.")
             return
         }
+        if let app = Systems.info(entry.system).external {
+            launchExternal(entry, app: app)
+            return
+        }
         let makeCore: (GameSession) throws -> EmulatorCore
         if let nid = entry.nativeID, let info = NativeGames.info(nid) {
             makeCore = { session in NativeCore(info: info, output: session.frames) }
@@ -386,6 +390,38 @@ final class AppModel {
         InputManager.shared.mode = .menu
         library.update(entry.id) { $0.lastPlayed = Date() }
         session.start()
+    }
+
+    /// Opens a game in a standalone emulator app (systems without a libretro core, like the Xbox).
+    private func launchExternal(_ entry: GameEntry, app: ExternalApp) {
+        let system = Systems.info(entry.system)
+        guard let appURL = app.appURL() else {
+            showDialog(MenuDialog(
+                title: "\(app.name.uppercased()) NEEDED",
+                message: "\(system.name) games play in the free \(app.name) emulator, which isn't installed. Get it from \(app.website), move it to Applications, then try again.",
+                buttons: ["OPEN WEBSITE", "CANCEL"]) { choice in
+                    if choice == 0, let url = URL(string: app.website) { NSWorkspace.shared.open(url) }
+                })
+            return
+        }
+        let exe = appURL.appendingPathComponent("Contents/MacOS")
+        let binary = (try? FileManager.default.contentsOfDirectory(at: exe, includingPropertiesForKeys: nil))?.first { $0.lastPathComponent.lowercased() == app.name.lowercased() }
+            ?? (try? FileManager.default.contentsOfDirectory(at: exe, includingPropertiesForKeys: nil))?.first
+        guard let binary, let path = entry.path else {
+            alert("CAN'T START GAME", "\(app.name) couldn't be started.")
+            return
+        }
+        let p = Process()
+        p.executableURL = binary
+        p.arguments = app.arguments(path)
+        do {
+            try p.run()
+            AudioOutput.shared.uiSound(SFXLib.select)
+            showBanner("OPENING IN \(app.name.uppercased())")
+            library.update(entry.id) { $0.lastPlayed = Date() }
+        } catch {
+            alert("CAN'T START GAME", "\(app.name) couldn't be started: \(error.localizedDescription)")
+        }
     }
 
     private func askToInstallCore(for entry: GameEntry) {

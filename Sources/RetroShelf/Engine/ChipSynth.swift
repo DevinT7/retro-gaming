@@ -63,6 +63,9 @@ final class ChipSynth {
     var masterVolume: Double = 0.8
     var musicVolume: Double = 0.55
     var musicEnabled = true
+    /// Optional extra music generator mixed into the output (stereo, interleaved). Built-in games with
+    /// their own music engine use this; it is skipped when the player turns game music off.
+    var musicSource: ((UnsafeMutablePointer<Float>, Int) -> Void)?
 
     init(sampleRate: Double) { self.sampleRate = sampleRate }
 
@@ -168,6 +171,7 @@ final class ChipSynth {
             out[i * 2] += Float(tanh(l * masterVolume))
             out[i * 2 + 1] += Float(tanh(r * masterVolume))
         }
+        if musicEnabled, let source = musicSource { source(out, frames) }
     }
 }
 

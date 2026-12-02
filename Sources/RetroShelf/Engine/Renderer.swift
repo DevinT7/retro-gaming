@@ -36,6 +36,9 @@ final class ScreenRenderer: NSObject, MTKViewDelegate {
 
     var exchange: FrameExchange?
     var options = DisplayOptions()
+    /// Where the main picture was last drawn (drawable pixels) and its source size, for mouse mapping.
+    private(set) var lastViewport = CGRect.zero
+    private(set) var lastSourceSize = CGSize.zero
     var overlay: Overlay?
     /// Called at the start of every frame with the drawable size, to set exchange/options/overlay.
     var onFrame: ((CGSize, ScreenRenderer) -> Void)?
@@ -114,6 +117,8 @@ final class ScreenRenderer: NSObject, MTKViewDelegate {
             if scale >= 1 { vh = baseH * scale; vw = vh * aspect }
         }
         let vx = ((dw - vw) / 2).rounded(), vy = ((dh - vh) / 2).rounded()
+        lastViewport = CGRect(x: vx, y: vy, width: vw.rounded(), height: vh.rounded())
+        lastSourceSize = CGSize(width: srcW, height: srcH)
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentSamplerState(sampler, index: 0)
         drawQuad(enc, texture: texture, srcW: srcW, srcH: srcH, x: vx, y: vy, w: vw.rounded(), h: vh.rounded(),

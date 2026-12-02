@@ -180,7 +180,7 @@ final class Library {
             guard var target = Library.resolveImport(std) else { skipped += 1; continue }
             if known.contains(target.url.path) { continue }
             target.title = Library.cleanTitle(target.title)
-            entries.append(GameEntry(id: UUID().uuidString, title: target.title, system: target.system, path: target.url.path))
+            entries.append(GameEntry(id: UUID().uuidString, title: target.title, system: target.system, path: target.url.path, coreID: target.coreID))
             added += 1
         }
         save()
@@ -188,16 +188,23 @@ final class Library {
         return added
     }
 
-    struct ImportTarget { var url: URL; var system: SystemID; var title: String }
+    struct ImportTarget { var url: URL; var system: SystemID; var title: String; var coreID: String? = nil }
 
     /// Works out what a file is. Zipped console ROMs are extracted; arcade zips are used as-is.
+    /// Folder names like "Atari 2600" or "MAME 037b11" help with files whose extension is shared.
     static func resolveImport(_ url: URL) -> ImportTarget? {
         let ext = url.pathExtension.lowercased()
         let title = url.deletingPathExtension().lastPathComponent
+        let hint = Systems.folderHint(url)
         if ext == "zip" || ext == "7z" {
-            if ext == "zip", let inner = zipEntries(url).first(where: { name in
+            if hint == .arcade || hint == nil, let core = Systems.arcadeCoreHint(url) {
+                return ImportTarget(url: url, system: .arcade, title: title, coreID: core)
+            }
+            if ext == "zip", hint != .arcade, let inner = zipEntries(url).first(where: { name in
                 let e = (name as NSString).pathExtension.lowercased()
-                return e != "zip" && Systems.emulated.contains { $0.id != .arcade && $0.extensions.contains(e) }
+                if e == "zip" || name.hasSuffix("/") { return false }
+                if let hint, hint != .arcade, e == "bin" || Systems.info(hint).extensions.contains(e) { return true }
+                return Systems.emulated.contains { $0.id != .arcade && $0.extensions.contains(e) }
             }) {
                 // Console ROM inside a zip: extract it once into our library folder.
                 let dest = Paths.extracted.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -207,10 +214,16 @@ final class Library {
                 p.arguments = ["-o", "-qq", url.path, inner, "-d", dest.path]
                 try? p.run(); p.waitUntilExit()
                 let out = dest.appendingPathComponent(inner)
-                guard FileManager.default.fileExists(atPath: out.path), let sys = Systems.detect(url: out) else { return nil }
+                guard FileManager.default.fileExists(atPath: out.path) else { return nil }
+                let innerExt = out.pathExtension.lowercased()
+                var sys = Systems.detect(url: out)
+                if let hint, hint != .arcade, innerExt == "bin" || (Systems.ambiguous.contains(innerExt) && Systems.info(hint).extensions.contains(innerExt)) {
+                    sys = hint
+                }
+                guard let sys else { return nil }
                 return ImportTarget(url: out, system: sys, title: title)
             }
-            return ImportTarget(url: url, system: .arcade, title: title)
+            return ImportTarget(url: url, system: .arcade, title: title, coreID: Systems.arcadeCoreHint(url))
         }
         guard let sys = Systems.detect(url: url) else { return nil }
         return ImportTarget(url: url, system: sys, title: title)

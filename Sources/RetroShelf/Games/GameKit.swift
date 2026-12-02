@@ -22,10 +22,24 @@ struct PadInput {
     var dy: Int { (down ? 1 : 0) - (up ? 1 : 0) }
 }
 
+/// Mouse state for one frame, in the game's framebuffer pixels.
+struct PointerState {
+    var x = 0.0, y = 0.0
+    /// The pointer is over the game picture.
+    var inside = false
+    /// The pointer moved since the previous frame.
+    var moved = false
+    var leftPressed = false, rightPressed = false
+    var leftHeld = false
+    /// Wheel steps since the previous frame; positive scrolls down.
+    var scroll = 0
+}
+
 final class GameContext {
     let gameID: String
     let synth: ChipSynth
     var frame = 0
+    var pointer = PointerState()
     var rng = SystemRandomNumberGenerator()
 
     init(gameID: String, synth: ChipSynth) {
@@ -56,6 +70,11 @@ struct NativeGameInfo: Identifiable {
     let controls: String
     let players: String
     let make: (GameContext) -> NativeGame
+    /// Framebuffer size; games keep a 4:3 picture unless `aspect` says otherwise.
+    var width = 320
+    var height = 240
+    /// Display aspect ratio; nil means 4:3.
+    var aspect: Double? = nil
 }
 
 /// The built-in game catalog.
@@ -93,7 +112,12 @@ enum NativeGames {
                        controls: "D-pad: aim · A fire", players: "1", make: { CityShield(ctx: $0) }),
         NativeGameInfo(id: "westbound", title: "Westbound", genre: "Trail Survival",
                        blurb: "Outfit a covered wagon and lead your party 1,800 miles west. Hunt, ford rivers, and outrun winter to Juniper Valley.",
-                       controls: "D-pad: choose/move · A select/shoot · B back", players: "1", make: { Westbound(ctx: $0) }),
+                       controls: "Arrows/mouse: choose · Enter/click: select · Z/right-click: back · Mouse: aim and shoot",
+                       players: "1", make: { Westbound(ctx: $0) }, width: 640, height: 480),
+        NativeGameInfo(id: "cinderridge", title: "Cinder Ridge", genre: "Adventure",
+                       blurb: "Spend a summer as the new fire lookout at Tower Nine. Explore the forest, talk to Hal over the radio, and uncover what happened to the lookout before you.",
+                       controls: "WASD/arrows: move · Space/E/Enter/click: act · Shift: roll · F: lantern · R: radio · M: menu",
+                       players: "1", make: { CinderRidge(ctx: $0) }, width: 640, height: 360, aspect: 16.0 / 9.0),
     ]
 
     static func info(_ id: String) -> NativeGameInfo? { all.first { $0.id == id } }
@@ -104,14 +128,14 @@ final class NativeCore: EmulatorCore {
     static let width = 320, height = 240
     let fps: Double = 60
     let sampleRate: Double = 48000
-    let aspectRatio: Double = 4.0 / 3.0
+    let aspectRatio: Double
     let rotation = 0
     let supportsSaveStates = false
 
     private let info: NativeGameInfo
     private var game: NativeGame
     private let ctx: GameContext
-    private let fb = Framebuffer(width: NativeCore.width, height: NativeCore.height)
+    private let fb: Framebuffer
     private var prev: [Pad] = [[], []]
     private var audio = [Float](repeating: 0, count: 1600)
     private let output: FrameExchange?
@@ -119,6 +143,8 @@ final class NativeCore: EmulatorCore {
     init(info: NativeGameInfo, output: FrameExchange?) {
         self.info = info
         self.output = output
+        aspectRatio = info.aspect ?? 4.0 / 3.0
+        fb = Framebuffer(width: info.width, height: info.height)
         let synth = ChipSynth(sampleRate: 48000)
         synth.musicEnabled = UserDefaults.standard.object(forKey: "gameMusic") as? Bool ?? true
         ctx = GameContext(gameID: info.id, synth: synth)
@@ -129,6 +155,7 @@ final class NativeCore: EmulatorCore {
         let p1 = PadInput(held: pads[0], pressed: pads[0].subtracting(prev[0]))
         let p2 = PadInput(held: pads[1], pressed: pads[1].subtracting(prev[1]))
         prev = pads
+        ctx.pointer = InputManager.shared.takePointer()
         game.update(p1, p2)
         ctx.frame += 1
         game.draw(fb)
@@ -154,7 +181,7 @@ final class NativeCore: EmulatorCore {
     static func labelArt(for info: NativeGameInfo, frames: Int = 90) -> Framebuffer {
         let ctx = GameContext(gameID: info.id + ".label", synth: ChipSynth(sampleRate: 48000))
         let game = info.make(ctx)
-        let fb = Framebuffer(width: width, height: height)
+        let fb = Framebuffer(width: info.width, height: info.height)
         for _ in 0..<frames { game.update(PadInput(), PadInput()); ctx.frame += 1 }
         game.draw(fb)
         return fb

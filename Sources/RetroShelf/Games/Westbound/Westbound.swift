@@ -55,6 +55,14 @@ final class Westbound: NativeGame {
     struct StoreItem { let g: Int; let name: String; let step: Int; let price: Int; let max: Int; let unit: String; let info: String }
     enum G { static let ox = 0, food = 1, clothes = 2, ammo = 3, wheel = 4, axle = 5, tongue = 6, meds = 7 }
 
+    /// A clickable region recorded while drawing.
+    struct Hot { let x, y, w, h: Int; let action: HotAction }
+    enum HotAction {
+        case select(Int)        // hover highlights row i; click chooses it
+        case left(Int), right(Int)  // click steps row i down/up
+        case press(Pad)         // click sends a button
+    }
+
     struct Animal { var x, y, vx, vy: Double; let kind: Int; var hp: Int; var turn: Int; var dead = false }
     struct Shot { var x, y, vx, vy: Double }
     struct Obst { var x, y: Double; let log: Bool }
@@ -122,6 +130,9 @@ final class Westbound: NativeGame {
     var crossKind = 0, crossBad = false, crossTimer = 0
     // hunting
     var hx = 160.0, hy = 130.0, hfx = 0, hfy = -1
+    /// Free aim direction (unit vector) used when hunting with the mouse.
+    var aimX = 0.0, aimY = -1.0
+    var mouseAim = false
     var animals: [Animal] = []
     var shots: [Shot] = []
     var trees: [(x: Int, y: Int, r: Int, kind: Int)] = []
@@ -134,6 +145,15 @@ final class Westbound: NativeGame {
     var finalRank = ""
     var fameRank: Int?
     var gameOverText = ""
+    // display and pointer
+    var textStyle = TextStyle.saved
+    /// Clickable regions from the most recent draw (logical coordinates).
+    var hots: [Hot] = []
+    /// True while the player is using the mouse (hover highlights and click hints).
+    var mouseMode = false
+    var styleToast = 0
+    /// The canvas from the most recent draw, used to measure text when laying out.
+    var canvas: WCanvas?
 
     init(ctx: GameContext) {
         self.ctx = ctx
@@ -158,7 +178,7 @@ final class Westbound: NativeGame {
     // MARK: Derived
 
     var aliveCount: Int { party.filter(\.alive).count }
-    var leaderName: String { party.first?.name ?? "YOU" }
+    var leaderName: String { party.first?.name ?? "You" }
     var atFort: Bool { atLandmark.map { Self.landmarks[$0].kind == .fort } ?? false }
     var nextID: Int { path[min(pathPos, path.count - 1)] }
     var totalMiles: Int { cumMiles.last ?? 1800 }
@@ -193,16 +213,16 @@ final class Westbound: NativeGame {
     }
 
     var weatherText: String {
-        let tw = temp > 90 ? "VERY HOT" : temp > 75 ? "HOT" : temp > 55 ? "WARM" : temp > 40 ? "COOL" : temp > 20 ? "COLD" : "VERY COLD"
+        let tw = temp > 90 ? "Very hot" : temp > 75 ? "Hot" : temp > 55 ? "Warm" : temp > 40 ? "Cool" : temp > 20 ? "Cold" : "Very cold"
         if precip == 0 { return tw }
-        return tw + ", " + (precip == 2 ? "HEAVY " : "") + (temp < 33 ? "SNOW" : "RAIN")
+        return tw + ", " + (precip == 2 ? "heavy " : "") + (temp < 33 ? "snow" : "rain")
     }
 
     var avgHealth: Int {
         let alive = party.filter(\.alive)
         return alive.isEmpty ? 0 : alive.map(\.health).reduce(0, +) / alive.count
     }
-    static func healthWord(_ h: Int) -> String { h >= 70 ? "GOOD" : h >= 45 ? "FAIR" : h >= 20 ? "POOR" : "VERY POOR" }
+    static func healthWord(_ h: Int) -> String { h >= 70 ? "Good" : h >= 45 ? "Fair" : h >= 20 ? "Poor" : "Very poor" }
     var healthText: String { Self.healthWord(avgHealth) }
 
     /// 0 happy, 1 neutral, 2 unwell, 3 sick, 4 dead
@@ -214,14 +234,14 @@ final class Westbound: NativeGame {
 
     static func amountText(_ g: Int, _ n: Int) -> String {
         switch g {
-        case G.ox: return n == 1 ? "1 OX" : "\(n) OXEN"
-        case G.food: return "\(n) LBS OF FOOD"
-        case G.clothes: return n == 1 ? "1 SET OF CLOTHING" : "\(n) SETS OF CLOTHING"
-        case G.ammo: return "\(n) BULLETS"
-        case G.wheel: return n == 1 ? "1 WAGON WHEEL" : "\(n) WAGON WHEELS"
-        case G.axle: return n == 1 ? "1 WAGON AXLE" : "\(n) WAGON AXLES"
-        case G.tongue: return n == 1 ? "1 WAGON TONGUE" : "\(n) WAGON TONGUES"
-        default: return n == 1 ? "1 MEDICINE KIT" : "\(n) MEDICINE KITS"
+        case G.ox: return n == 1 ? "1 ox" : "\(n) oxen"
+        case G.food: return "\(n) lbs of food"
+        case G.clothes: return n == 1 ? "1 set of clothing" : "\(n) sets of clothing"
+        case G.ammo: return "\(n) bullets"
+        case G.wheel: return n == 1 ? "1 wagon wheel" : "\(n) wagon wheels"
+        case G.axle: return n == 1 ? "1 wagon axle" : "\(n) wagon axles"
+        case G.tongue: return n == 1 ? "1 wagon tongue" : "\(n) wagon tongues"
+        default: return n == 1 ? "1 medicine kit" : "\(n) medicine kits"
         }
     }
 
@@ -257,23 +277,23 @@ final class Westbound: NativeGame {
     }
 
     func say(_ s: String, _ icon: Icon = .none, log: Bool = true) {
-        let m = Msg(text: s.uppercased(), icon: icon)
+        let m = Msg(text: s, icon: icon)
         if deferring { deferred.append(m) } else { msgQueue.append(m) }
         if log { journal.append((date: dateText, text: m.text)) }
     }
 
-    func note(_ s: String) { journal.append((date: dateText, text: s.uppercased())) }
+    func note(_ s: String) { journal.append((date: dateText, text: s)) }
 
     /// Runs `then` once queued messages are dismissed, unless the journey has ended or a
     /// player decision (an epitaph or a choice) must be made first.
     func proceed(_ then: @escaping () -> Void) {
         let check: () -> Void = { [unowned self] in
             if self.aliveCount == 0 {
-                self.enterGameOver("EVERYONE IN YOUR PARTY HAS DIED. THE TRAIL HAS CLAIMED ANOTHER WAGON.")
+                self.enterGameOver("Everyone in your party has died. The trail has claimed another wagon.")
                 return
             }
             if self.inv[G.ox] == 0 && !self.atFort {
-                self.enterGameOver("WITH NO OXEN LEFT TO PULL THE WAGON, YOUR PARTY IS STRANDED FAR FROM HELP.")
+                self.enterGameOver("With no oxen left to pull the wagon, your party is stranded far from help.")
                 return
             }
             if !self.pendingEpitaphs.isEmpty || self.pendingChoice != nil {
@@ -341,7 +361,12 @@ final class Westbound: NativeGame {
 
     // MARK: - Update
 
-    func update(_ p1: PadInput, _ p2: PadInput) {
+    func update(_ input: PadInput, _ p2: PadInput) {
+        var p1 = input
+        if !p1.pressed.isEmpty { mouseMode = false }
+        applyPointer(&p1)
+        if p1.p(.select) { cycleTextStyle() }
+        styleToast = max(0, styleToast - 1)
         t += 1
         particles.update()
         for i in floats.indices { floats[i].y -= 0.4; floats[i].life -= 1 }
@@ -414,10 +439,71 @@ final class Westbound: NativeGame {
         }
     }
 
+    // MARK: Mouse
+
+    /// Modes whose menus follow the pointer when it hovers over a row.
+    var hoverModes: Set<Mode> { [.title, .profession, .names, .month, .store, .stopMenu, .pace, .rations, .talkList, .trade, .river, .choice, .epitaph] }
+    /// Modes where a click anywhere (outside any button) means "continue".
+    var clickAnywhereModes: Set<Mode> { [.intro, .travel, .arrive, .supplies, .map, .journal, .fame, .learn, .talk, .gameOver, .victory] }
+
+    /// Turns mouse movement and clicks into menu selection and button presses, so every screen
+    /// works with the same logic for keyboard, controller and mouse.
+    func applyPointer(_ p1: inout PadInput) {
+        let ptr = ctx.pointer
+        // The minigames read the mouse themselves, except to dismiss their end-of-game messages.
+        guard (mode != .hunt && mode != .raft) || !msgQueue.isEmpty else { return }
+        func press(_ b: Pad) { p1.pressed.insert(b); p1.held.insert(b) }
+        let lx = Int(ptr.x / 2), ly = Int(ptr.y / 2)
+        let hit = ptr.inside ? hots.last(where: { lx >= $0.x && ly >= $0.y && lx < $0.x + $0.w && ly < $0.y + $0.h }) : nil
+        if ptr.moved && ptr.inside { mouseMode = true }
+        if ptr.moved, msgQueue.isEmpty, hoverModes.contains(mode), let hit, case .select(let i) = hit.action, sel != i {
+            sel = i
+            if mode == .stopMenu { stopSel = i }
+            ctx.sfx(SFXLib.move)
+        }
+        if ptr.leftPressed && ptr.inside {
+            mouseMode = true
+            if !msgQueue.isEmpty {
+                press(.a)
+            } else if let hit {
+                switch hit.action {
+                case .select(let i): sel = i; if mode == .stopMenu { stopSel = i }; press(.a)
+                case .left(let i): sel = i; press(.left)
+                case .right(let i): sel = i; press(.right)
+                case .press(let b): press(b)
+                }
+            } else if clickAnywhereModes.contains(mode) {
+                press(.a)
+            }
+        }
+        if ptr.rightPressed { press(.b) }
+        if ptr.scroll != 0 { press(ptr.scroll > 0 ? .down : .up) }
+    }
+
+    func cycleTextStyle() {
+        let all = TextStyle.allCases
+        textStyle = all[(all.firstIndex(of: textStyle)! + 1) % all.count]
+        TextStyle.saved = textStyle
+        styleToast = 120
+        ctx.sfx(SFXLib.blip)
+    }
+
+    // MARK: Key names for on-screen hints
+
+    var usingController: Bool { !mouseMode && !InputManager.shared.controllers.isEmpty }
+    func keyName(_ b: PadButton) -> String {
+        if usingController { return b.label }
+        if b == .a || b == .start { return mouseMode ? "Click" : "Enter" }
+        if b == .b { return mouseMode ? "Right-click" : (InputManager.shared.bindings[0][.b]?.first.map(KeyCode.name) ?? "Z") }
+        return InputManager.shared.bindings[0][b]?.first.map(KeyCode.name) ?? b.label
+    }
+    var kOK: String { keyName(.a) }
+    var kBack: String { keyName(.b) }
+
     // MARK: Title and setup
 
     var titleItems: [String] {
-        ["TRAVEL THE TRAIL", "LEARN ABOUT THE TRAIL", "HALL OF FAME", "MUSIC: " + (ctx.synth.musicEnabled ? "ON" : "OFF")]
+        ["Travel the trail", "Learn about the trail", "Hall of Fame", "Music: " + (ctx.synth.musicEnabled ? "on" : "off"), "Text style: " + textStyle.label]
     }
 
     func updateTitle(_ p1: PadInput) {
@@ -428,7 +514,8 @@ final class Westbound: NativeGame {
         case 0: newGame(); go(.profession)
         case 1: learnPage = 0; go(.learn)
         case 2: go(.fame)
-        default: ctx.synth.musicEnabled.toggle()
+        case 3: ctx.synth.musicEnabled.toggle()
+        default: cycleTextStyle()
         }
     }
 
@@ -474,7 +561,7 @@ final class Westbound: NativeGame {
         let forts = path.prefix(while: { $0 != idx }).filter { Self.landmarks[$0].kind == .fort }.count
         storeFactor = 1.0 + 0.25 * Double(forts + (Self.landmarks[idx].kind == .fort ? 1 : 0))
         storeFloor = inv
-        storeTitle = Self.landmarks[idx].name + (idx == 0 ? " GENERAL STORE" : " TRADING POST")
+        storeTitle = Self.landmarks[idx].name + (idx == 0 ? " General Store" : " Trading Post")
         storeFirst = idx == 0
         storeKeeper = Self.storekeepers[idx].map { Self.npcs[idx][$0] }
         go(.store)
@@ -498,7 +585,11 @@ final class Westbound: NativeGame {
                     inv[item.g] -= item.step; money += cost; ctx.sfx(SFXLib.move)
                 } else { ctx.sfx(SFXLib.error) }
             }
-            if confirm(p1) { sel += 1; ctx.sfx(SFXLib.move) }
+            if confirm(p1) {
+                if money >= cost && inv[item.g] + item.step <= item.max {
+                    inv[item.g] += item.step; money -= cost; ctx.sfx(Self.sBuy)
+                } else { ctx.sfx(SFXLib.error) }
+            }
             if p1.p(.b) { sel = rows - 1; ctx.sfx(SFXLib.move) }
         } else if confirm(p1) || p1.p(.b) {
             leaveStore()
@@ -584,7 +675,7 @@ final class Westbound: NativeGame {
             let m = 18.0 * Self.paces[pace].factor * oxenFactor * weatherFactor * terrainFactor * Double.random(in: 0.85...1.15)
             miles = min(target, miles + max(1, Int(m.rounded())))
             for g in graves where g.mile > prevMiles && g.mile <= miles {
-                say("You pass a lonely grave beside the trail. It reads: HERE LIES \(g.name), \(g.date). '\(g.epitaph)'", .grave)
+                say("You pass a lonely grave beside the trail. It reads: Here lies \(g.name), \(g.date). '\(g.epitaph)'", .grave)
             }
         }
         let thirsty = moving && onCutoff && precip == 0
@@ -616,7 +707,7 @@ final class Westbound: NativeGame {
             }
             party[i].health = (party[i].health + d).clamped(0, 100)
             if party[i].health == 0 {
-                let cause = party[i].illness.map { Self.illnesses[$0].death } ?? (starving ? "STARVATION" : thirsty ? "THIRST" : cold > 0 ? "EXPOSURE" : "EXHAUSTION")
+                let cause = party[i].illness.map { Self.illnesses[$0].death } ?? (starving ? "starvation" : thirsty ? "thirst" : cold > 0 ? "exposure" : "exhaustion")
                 kill(i, "\(party[i].name) has died of \(cause).")
             } else if let ill = party[i].illness, party[i].health < 30,
                       Double.random(in: 0..<1) < (profession == 2 ? 0.02 : 0.045) {
@@ -759,7 +850,7 @@ final class Westbound: NativeGame {
             guard pendingChoice == nil, inv[G.food] >= 50 else { return }
             let look = Self.randomLook(female: true)
             pendingChoice = Choice(prompt: "A stranded family flags you down. Their wagon is broken and their children are hungry. They ask for 50 lbs of food.",
-                                   icon: .look(look), options: ["SHARE 50 LBS OF FOOD", "KEEP YOUR FOOD"]) { [unowned self] pick in
+                                   icon: .look(look), options: ["Share 50 lbs of food", "Keep your food"]) { [unowned self] pick in
                 if pick == 0 {
                     self.inv[G.food] = max(0, self.inv[G.food] - 50)
                     if Bool.random() {
@@ -777,7 +868,7 @@ final class Westbound: NativeGame {
             guard pendingChoice == nil else { return }
             let look = Self.randomLook(female: false)
             pendingChoice = Choice(prompt: "A rough-looking guide says he knows a shortcut that will save you days. He wants $15.",
-                                   icon: .look(look), options: ["PAY THE GUIDE $15", "STAY ON THE TRAIL"]) { [unowned self] pick in
+                                   icon: .look(look), options: ["Pay the guide $15", "Stay on the trail"]) { [unowned self] pick in
                 guard pick == 0 else { self.say("You thank him and stick to the trail.", .signpost); return }
                 guard self.money >= 15 else { self.say("You don't have $15.", .money); return }
                 self.money -= 15
@@ -795,7 +886,7 @@ final class Westbound: NativeGame {
             guard pendingChoice == nil else { return }
             let look = Self.randomLook(female: false)
             pendingChoice = Choice(prompt: "A homesteader by the trail offers to sell you a strong young ox for $35. You have \(inv[G.ox]) oxen.",
-                                   icon: .look(look), options: ["BUY THE OX FOR $35", "NO THANK YOU"]) { [unowned self] pick in
+                                   icon: .look(look), options: ["Buy the ox for $35", "No, thank you"]) { [unowned self] pick in
                 guard pick == 0 else { return }
                 if self.money >= 35 && self.inv[G.ox] < 12 {
                     self.money -= 35; self.inv[G.ox] += 1
@@ -813,7 +904,7 @@ final class Westbound: NativeGame {
             }
             let look = Self.randomLook(female: Bool.random())
             pendingChoice = Choice(prompt: "You meet a traveler burning with fever. Their family begs you for a medicine kit.",
-                                   icon: .look(look), options: ["GIVE A MEDICINE KIT", "KEEP YOUR MEDICINE"]) { [unowned self] pick in
+                                   icon: .look(look), options: ["Give a medicine kit", "Keep your medicine"]) { [unowned self] pick in
                 if pick == 0 {
                     self.inv[G.meds] -= 1
                     for i in self.party.indices where self.party[i].alive { self.party[i].health = min(100, self.party[i].health + 8) }
@@ -826,7 +917,7 @@ final class Westbound: NativeGame {
     }
 
     func wagonBreak() {
-        let parts: [(Int, String)] = [(G.wheel, "A WAGON WHEEL"), (G.axle, "AN AXLE"), (G.tongue, "THE WAGON TONGUE")]
+        let parts: [(Int, String)] = [(G.wheel, "A wagon wheel"), (G.axle, "An axle"), (G.tongue, "The wagon tongue")]
         let (g, pname) = parts.randomElement()!
         if inv[g] > 0 {
             inv[g] -= 1
@@ -856,11 +947,11 @@ final class Westbound: NativeGame {
     // MARK: Stop menu
 
     var stopItems: [String] {
-        var items = ["CONTINUE ON THE TRAIL", "CHECK SUPPLIES", "LOOK AT THE MAP", "READ YOUR JOURNAL", "CHANGE PACE",
-                     "CHANGE FOOD RATIONS", "STOP TO REST", "ATTEMPT TO TRADE", "GO HUNTING"]
+        var items = ["Continue on the trail", "Check supplies", "Look at the map", "Read your journal", "Change pace",
+                     "Change food rations", "Stop to rest", "Attempt to trade", "Go hunting"]
         if let a = atLandmark {
-            if !Self.npcs[a].isEmpty { items.append("TALK TO PEOPLE") }
-            if Self.landmarks[a].kind == .fort { items.append("BUY SUPPLIES") }
+            if !Self.npcs[a].isEmpty { items.append("Talk to people") }
+            if Self.landmarks[a].kind == .fort { items.append("Buy supplies") }
         }
         return items
     }
@@ -874,7 +965,7 @@ final class Westbound: NativeGame {
         ctx.sfx(SFXLib.select)
         returnMode = .stopMenu
         switch items[sel] {
-        case "CONTINUE ON THE TRAIL":
+        case "Continue on the trail":
             if inv[G.ox] == 0 { ctx.sfx(SFXLib.error); say("You have no oxen to pull the wagon. Buy some before leaving.", .ox, log: false); return }
             if let a = atLandmark, Self.forkPoints.contains(a), !forksDone.contains(a) {
                 forksDone.insert(a)
@@ -883,13 +974,13 @@ final class Westbound: NativeGame {
                 return
             }
             startTravel()
-        case "CHECK SUPPLIES": go(.supplies)
-        case "LOOK AT THE MAP": go(.map)
-        case "READ YOUR JOURNAL": journalTop = max(0, journalLines.count - Self.journalRows); go(.journal)
-        case "CHANGE PACE": go(.pace); sel = pace
-        case "CHANGE FOOD RATIONS": go(.rations); sel = ration
-        case "STOP TO REST": restDays = 1; go(.rest)
-        case "ATTEMPT TO TRADE":
+        case "Check supplies": go(.supplies)
+        case "Look at the map": go(.map)
+        case "Read your journal": journalTop = max(0, journalLines.count - Self.journalRows); go(.journal)
+        case "Change pace": go(.pace); sel = pace
+        case "Change food rations": go(.rations); sel = ration
+        case "Stop to rest": restDays = 1; go(.rest)
+        case "Attempt to trade":
             if Int.random(in: 0..<4) == 0 {
                 say("You spend the day looking, but no one wants to trade with you.", .money)
                 passDay(moving: false, resting: false, events: false)
@@ -897,10 +988,10 @@ final class Westbound: NativeGame {
             } else {
                 makeTradeOffer(); go(.trade)
             }
-        case "GO HUNTING":
+        case "Go hunting":
             if inv[G.ammo] == 0 { ctx.sfx(SFXLib.error); say("You have no bullets to hunt with.", .none, log: false) } else { startHunt() }
-        case "TALK TO PEOPLE": go(.talkList)
-        case "BUY SUPPLIES":
+        case "Talk to people": go(.talkList)
+        case "Buy supplies":
             if let a = atLandmark { openStore(at: a) }
         default: break
         }
@@ -909,7 +1000,7 @@ final class Westbound: NativeGame {
     func forkChoice(at a: Int) -> Choice {
         if a == 5 {
             return Choice(prompt: "The trail forks at Lantern Rock. The main road runs 315 miles by way of Fort Calder. The Sandstone Cutoff is only 235 miles, but there is little water and no fort.",
-                          icon: .signpost, options: ["TAKE THE FORT CALDER ROAD", "TAKE THE SANDSTONE CUTOFF"]) { [unowned self] pick in
+                          icon: .signpost, options: ["Take the Fort Calder road", "Take the Sandstone Cutoff"]) { [unowned self] pick in
                 if pick == 1 {
                     self.path.removeAll { $0 == 6 }
                     self.recomputePath()
@@ -920,7 +1011,7 @@ final class Westbound: NativeGame {
             }
         }
         return Choice(prompt: "The trail forks below Thunder Pass. The river trail runs 330 miles and crosses the Raven River. The Timberline Toll Road is 380 slow miles through the forest, but avoids the river. The toll is $25.",
-                      icon: .signpost, options: ["FOLLOW THE RIVER TRAIL", "TAKE THE TOLL ROAD ($25)"]) { [unowned self] pick in
+                      icon: .signpost, options: ["Follow the river trail", "Take the toll road ($25)"]) { [unowned self] pick in
             guard pick == 1 else { self.note("Took the river trail."); return }
             if self.money >= 25 {
                 self.money -= 25
@@ -968,7 +1059,7 @@ final class Westbound: NativeGame {
         var lastDate = ""
         for e in journal {
             if e.date != lastDate { out.append((e.date, true)); lastDate = e.date }
-            for l in Self.wrap(e.text, 46) { out.append((l, false)) }
+            for l in WText.wrap(e.text, maxFine: 556, style: textStyle, scale: 1) { out.append((l, false)) }
         }
         return out
     }
@@ -1063,9 +1154,9 @@ final class Westbound: NativeGame {
     }
 
     var riverItems: [String] {
-        var items = ["FORD THE RIVER", "CAULK THE WAGON AND FLOAT IT"]
-        if let a = atLandmark, Self.landmarks[a].ferry > 0 { items.append("TAKE THE FERRY ($\(Self.landmarks[a].ferry))") }
-        items += ["WAIT A DAY", "CHECK SUPPLIES", "TALK TO PEOPLE"]
+        var items = ["Ford the river", "Caulk the wagon and float it"]
+        if let a = atLandmark, Self.landmarks[a].ferry > 0 { items.append("Take the ferry ($\(Self.landmarks[a].ferry))") }
+        items += ["Wait a day", "Check supplies", "Talk to people"]
         return items
     }
 
@@ -1075,20 +1166,20 @@ final class Westbound: NativeGame {
         guard confirm(p1), let a = atLandmark else { return }
         ctx.sfx(SFXLib.select)
         let item = items[sel]
-        if item.hasPrefix("FORD") {
+        if item.hasPrefix("Ford") {
             beginCrossing(kind: 0)
-        } else if item.hasPrefix("CAULK") {
+        } else if item.hasPrefix("Caulk") {
             if riverDepth < 1.6 { ctx.sfx(SFXLib.error); say("The river is too shallow to float the wagon. Try fording it.", .river, log: false) }
             else { note("Caulked the wagon and floated it across."); startRaft() }
-        } else if item.hasPrefix("TAKE") {
+        } else if item.hasPrefix("Take") {
             if money < Self.landmarks[a].ferry { ctx.sfx(SFXLib.error); say("You can't afford the ferry.", .money, log: false); return }
             beginCrossing(kind: 1)
-        } else if item == "WAIT A DAY" {
+        } else if item == "Wait a day" {
             say("You camp by the river for a day.", .river)
             passDay(moving: false, resting: true, events: false)
             riverDepth = computeDepth(a)
             proceed { [unowned self] in self.go(.river); self.sel = 3 }
-        } else if item == "CHECK SUPPLIES" {
+        } else if item == "Check supplies" {
             returnMode = .river
             go(.supplies)
         } else {

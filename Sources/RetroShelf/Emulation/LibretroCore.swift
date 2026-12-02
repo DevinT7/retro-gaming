@@ -94,6 +94,10 @@ final class LibretroCore: EmulatorCore {
     private var pixelFormat: UInt32 = 0     // 0RGB1555
     private var scratch: [UInt32] = []
     private var pads: [Pad] = [[], []]
+    /// Mouse state this frame, for touch screens (pointer device) and mouse-aware cores.
+    private var pointer = PointerState()
+    private var mouseDelta = (x: 0.0, y: 0.0)
+    private var lastFrameSize = (w: 1, h: 1)
     private var analogs: [AnalogState] = [AnalogState(), AnalogState()]
     private var variables: [String: String] = [:]
     private var cStrings: [UnsafeMutablePointer<CChar>] = []
@@ -251,6 +255,9 @@ final class LibretroCore: EmulatorCore {
         self.pads = pads
         let input = InputManager.shared
         analogs = [input.analog(player: 0), input.analog(player: 1)]
+        let p = input.takePointer()
+        mouseDelta = p.inside && pointer.inside ? (p.x - pointer.x, p.y - pointer.y) : (0, 0)
+        pointer = p
         if hwActive { rd_gl_make_current() }
         if let ft = frameTime, let cb = ft.callback { cb(ft.reference) }
         fnRun()
@@ -402,7 +409,7 @@ final class LibretroCore: EmulatorCore {
             p.pointee.set_rumble_state = rumbleCallback
             return true
         case Env.getInputDeviceCapabilities:
-            data?.storeBytes(of: UInt64((1 << 1) | (1 << 5)), as: UInt64.self); return true
+            data?.storeBytes(of: UInt64((1 << 1) | (1 << 2) | (1 << 5) | (1 << 6)), as: UInt64.self); return true
         case Env.getLogInterface:
             guard let p = data?.assumingMemoryBound(to: retro_log_callback.self) else { return false }
             rd_fill_log_callback(p); return true
@@ -450,6 +457,7 @@ final class LibretroCore: EmulatorCore {
             "mupen64plus-rsp-plugin": "hle",
             "mupen64plus-43screensize": "640x480",
             "pcsx_rearmed_dynarec": "enabled",
+            "desmume_pointer_type": "touch",
         ]
         for (k, v) in overrides where variables[k] != nil { variables[k] = v }
     }
@@ -457,6 +465,7 @@ final class LibretroCore: EmulatorCore {
     fileprivate func video(_ data: UnsafeRawPointer?, _ width: UInt32, _ height: UInt32, _ pitch: Int) {
         let w = Int(width), h = Int(height)
         guard w > 0, h > 0 else { return }
+        lastFrameSize = (w, h)
         if scratch.count < w * h { scratch = [UInt32](repeating: 0, count: w * h) }
         // RETRO_HW_FRAME_BUFFER_VALID is ((void*)-1)
         if let data, UInt(bitPattern: data) == UInt.max {
@@ -511,6 +520,26 @@ final class LibretroCore: EmulatorCore {
         case 1: // joypad
             if id == 256 { return Int16(truncatingIfNeeded: pad.rawValue & 0xFFFF) }
             return pad.rawValue & (1 << id) != 0 ? 1 : 0
+        case 2: // mouse
+            guard port == 0 else { return 0 }
+            switch id {
+            case 0: return Int16(clamping: Int(mouseDelta.x.rounded()))
+            case 1: return Int16(clamping: Int(mouseDelta.y.rounded()))
+            case 2: return pointer.leftHeld ? 1 : 0
+            case 3: return pointer.rightPressed ? 1 : 0
+            case 4: return pointer.scroll < 0 ? 1 : 0
+            case 5: return pointer.scroll > 0 ? 1 : 0
+            default: return 0
+            }
+        case 6: // pointer (touch screen): coordinates span -0x7fff...0x7fff across the picture
+            guard port == 0, index == 0, pointer.inside else { return id == 3 ? 0 : (id == 2 ? 0 : -0x8000) }
+            switch id {
+            case 0: return Int16(clamping: Int((pointer.x / Double(lastFrameSize.w) * 65534 - 32767).rounded()))
+            case 1: return Int16(clamping: Int((pointer.y / Double(lastFrameSize.h) * 65534 - 32767).rounded()))
+            case 2: return pointer.leftHeld ? 1 : 0
+            case 3: return 1
+            default: return 0
+            }
         case 5: // analog
             let a = analogs[Int(port)]
             if index == 0 {
